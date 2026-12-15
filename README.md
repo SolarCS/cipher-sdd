@@ -166,7 +166,8 @@ All four keys are optional; the values above are the defaults except `testRule`.
   template carries it — so changes planned before the rule are not retro-failed. `"on"` checks every
   `tasks.md` directly under a change directory.
 - **What passes.** A task's own text — its line plus the indented lines wrapped beneath it, never the
-  next task's — names a file a `testPaths` glob matches, or contains `noTestMarker` followed by a
+  next task's, and never a nested checkbox's (a nested `- [x]` is a task of its own, checked on its
+  own) — names a file a `testPaths` glob matches, or contains `noTestMarker` followed by a
   non-empty reason (`- [x] T012 Reword the help text — no-test: prose only`). A glob with no `/`
   matches the file's name wherever it sits; one with a `/` matches the whole path, and `*` crosses
   `/`. Fenced code and HTML comments are not read.
