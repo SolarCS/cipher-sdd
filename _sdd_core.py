@@ -965,7 +965,7 @@ def _visible_lines(source: str) -> Iterable[tuple[int, str]]:
         yield index + 1, line
 
 
-_TASK_START = re.compile(r"^[-*+]\s+\[([ xX])\]\s*(.*)$")
+_TASK_START = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s*(.*)$")
 _TASK_ID = re.compile(r"^([A-Z]+-?\d+)(?=$|[\s:.])")
 _TASK_TOKEN = re.compile(r"[^\s`'\"()\[\]<>,;|]+")
 _LINE_SUFFIX = re.compile(r"(?::\d+){1,2}$")
@@ -994,10 +994,10 @@ def _opts_in_to_tasks_rule(source: str) -> bool:
 
 
 def _read_tasks(source: str) -> list[_Task]:
-    """The top-level checkbox items of a tasks.md, each with its own text: the item line plus the
-    indented lines beneath it, up to the next item or any other unindented line. A nested checkbox
-    is part of its parent's text. Fenced code and HTML comments are not read -- a template's
-    guidance comment is not a task."""
+    """The checkbox items of a tasks.md at any indent, each with its own text: the item line plus
+    the indented non-checkbox lines beneath it, up to the next checkbox item (a nested one starts
+    its own task and takes nothing from its parent) or any other unindented line. Fenced code and
+    HTML comments are not read -- a template's guidance comment is not a task."""
     heads: list[tuple[int, bool, str]] = []
     parts: list[list[str]] = []
     open_ = False

@@ -45,9 +45,28 @@ class TestAPassingTask:
         body = OPT_IN + "- [x] T011 Cover the long case\n      — `a/b.test.ts`\n- [x] T012 Next — no-test: x\n"
         assert run(body) == []
 
-    def test_a_nested_checkbox_belongs_to_its_parent(self):
-        body = OPT_IN + "- [x] T011 Cover it\n  - [x] the case in `a/b.test.ts`\n"
-        assert run(body) == []
+
+
+class TestANestedCheckbox:
+    def test_a_childs_test_path_is_not_credited_to_its_parent(self):
+        body = OPT_IN + "- [x] T010 parent, no test\n  - [x] T011 child — `a.test.ts`\n"
+        assert run(body) == [f"{TASKS}: T010 (line 7)"]
+
+    def test_a_child_is_checked_on_its_own(self):
+        body = OPT_IN + "- [x] T010 parent — `a.test.ts`\n  - [x] T011 child, no test\n"
+        assert run(body) == [f"{TASKS}: T011 (line 8)"]
+
+    def test_a_star_bullet_and_any_indent_start_a_task(self):
+        body = OPT_IN + "- [x] T010 parent — `a.test.ts`\n    * [x] T011 space child\n\t- [x] T012 tab child\n"
+        assert run(body) == [f"{TASKS}: T011 (line 8)", f"{TASKS}: T012 (line 9)"]
+
+    def test_an_unticked_child_is_not_checked_and_takes_no_text_from_its_parent(self):
+        body = OPT_IN + "- [x] T010 parent, no test\n  - [ ] T011 child — `a.test.ts`\n"
+        assert run(body) == [f"{TASKS}: T010 (line 7)"]
+
+    def test_a_child_with_no_id_is_named_by_line(self):
+        body = OPT_IN + "- [x] T010 parent — `a.test.ts`\n  - [x] check the fixture\n"
+        assert run(body) == [f'{TASKS}: line 8 "check the fixture"']
 
 
 class TestAFailingTask:
