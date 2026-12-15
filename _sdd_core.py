@@ -6,10 +6,14 @@ Python 3.11+ interpreter -- so f-strings, type hints and tomllib are all safe to
 sdd.config.yaml became sdd.config.toml: tomllib is stdlib-only from 3.11, avoiding a PyYAML
 dependency, and the config is read-only (a consumer hand-writes it; nothing here ever writes it
 back), which is the one thing tomllib actually supports.
+
+Not everything here has a TypeScript counterpart any more: the `[tasks]` rule (a ticked task needs
+a test) exists only in this module, and its tests say so.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import re
@@ -106,6 +110,28 @@ class SizingConfig:
 
 
 @dataclass(frozen=True)
+class TasksConfig:
+    """The `[tasks]` table: the rule that a ticked task in a change's tasks.md names a test.
+
+    testRule     "off" (default -- an upgrade never fails a repo that did not ask), "opt-in" (only a
+                 tasks.md carrying `tasks-test-rule: on` front matter is checked, so changes planned
+                 before the rule are not retro-failed) or "on" (every tasks.md under changesRoot).
+    testPaths    globs, any one of which makes a token a test file. A glob with no `/` is matched
+                 against the token's basename; one with a `/` against the whole token. `*` matches
+                 across `/`.
+    noTestMarker the explicit opt-out; a ticked task carrying it followed by a reason passes.
+    exemptIds    a regex a task id must fully match to be exempt (close-out tasks, which prove the
+                 change rather than build it). The default is the shipped template's close-out
+                 range; "" exempts nothing. A task with no id can never be exempt.
+    """
+
+    testRule: Literal["off", "opt-in", "on"] = "off"
+    testPaths: tuple[str, ...] = ("*.test.*", "*.spec.*", "*_test.*")
+    noTestMarker: str = "no-test:"
+    exemptIds: str = r"T9\d\d"
+
+
+@dataclass(frozen=True)
 class SddConfig:
     idGrammar: IdGrammar = "sdd"
     specRoot: str = "specs"
@@ -137,6 +163,7 @@ class SddConfig:
     context: str = ""
     gate: str = ""
     sizing: SizingConfig = field(default_factory=SizingConfig)
+    tasks: TasksConfig = field(default_factory=TasksConfig)
     rules: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
@@ -173,8 +200,10 @@ _ALLOWED_CONFIG_KEYS = {
     "context",
     "gate",
     "sizing",
+    "tasks",
     "rules",
 }
+_ALLOWED_TASKS_KEYS = {"testRule", "testPaths", "noTestMarker", "exemptIds"}
 
 
 def _parse_register(raw: Mapping[str, object], default_format: Literal["table", "sdd"] = "sdd") -> RegisterEntryConfig:
@@ -220,6 +249,37 @@ def normalise_register(raw: object) -> RegisterEntryConfig | None:
         return None
 
 
+def _parse_tasks(raw: object) -> TasksConfig:
+    if not isinstance(raw, dict):
+        raise ConfigError("tasks must be a table")
+    unknown = set(raw.keys()) - _ALLOWED_TASKS_KEYS
+    if unknown:
+        raise ConfigError(f"tasks has unrecognised key(s): {', '.join(sorted(unknown))}")
+    default = TasksConfig()
+    rule = raw.get("testRule", default.testRule)
+    if rule not in ("off", "opt-in", "on"):
+        raise ConfigError(f"tasks.testRule must be 'off', 'opt-in' or 'on', got {rule!r}")
+    paths = raw.get("testPaths", list(default.testPaths))
+    if not isinstance(paths, (list, tuple)) or len(paths) == 0 or not all(isinstance(p, str) and p != "" for p in paths):
+        raise ConfigError("tasks.testPaths must be a non-empty list of non-empty glob strings")
+    marker = raw.get("noTestMarker", default.noTestMarker)
+    if not isinstance(marker, str) or marker.strip() == "":
+        raise ConfigError("tasks.noTestMarker must be a non-empty string")
+    exempt = raw.get("exemptIds", default.exemptIds)
+    if not isinstance(exempt, str):
+        raise ConfigError(f"tasks.exemptIds must be a string, got {exempt!r}")
+    try:
+        re.compile(exempt)
+    except re.error as e:
+        raise ConfigError(f"tasks.exemptIds is not a valid regular expression: {e}") from e
+    return TasksConfig(
+        testRule=rule,  # type: ignore[arg-type]
+        testPaths=tuple(paths),
+        noTestMarker=marker.strip(),
+        exemptIds=exempt,
+    )
+
+
 def parse_config(raw: Mapping[str, object]) -> SddConfig:
     unknown = set(raw.keys()) - _ALLOWED_CONFIG_KEYS
     if unknown:
@@ -253,6 +313,8 @@ def parse_config(raw: Mapping[str, object]) -> SddConfig:
         raise ConfigError("sizing accepts only a 'criteria' key")
     sizing = SizingConfig(criteria=tuple(sizing_raw.get("criteria", ())))
 
+    tasks = _parse_tasks(raw["tasks"]) if "tasks" in raw else TasksConfig()
+
     rules_raw = raw.get("rules", {})
     rules = {k: tuple(v) for k, v in rules_raw.items()}
 
@@ -277,6 +339,7 @@ def parse_config(raw: Mapping[str, object]) -> SddConfig:
         context=raw.get("context", ""),
         gate=raw.get("gate", ""),
         sizing=sizing,
+        tasks=tasks,
         rules=rules,
     )
 
@@ -902,6 +965,98 @@ def _visible_lines(source: str) -> Iterable[tuple[int, str]]:
         yield index + 1, line
 
 
+_TASK_START = re.compile(r"^[-*+]\s+\[([ xX])\]\s*(.*)$")
+_TASK_ID = re.compile(r"^([A-Z]+-?\d+)(?=$|[\s:.])")
+_TASK_TOKEN = re.compile(r"[^\s`'\"()\[\]<>,;|]+")
+_LINE_SUFFIX = re.compile(r"(?::\d+){1,2}$")
+_TASKS_FLAG = re.compile(r"^tasks-test-rule:\s*on\s*$")
+_TASK_LABEL_MAX = 60
+
+
+@dataclass(frozen=True)
+class _Task:
+    line: int
+    ticked: bool
+    id: str
+    text: str
+
+
+def _opts_in_to_tasks_rule(source: str) -> bool:
+    """True when the file opens with a closed `---` front matter holding a `tasks-test-rule: on`
+    line. A front matter that never closes is not one."""
+    lines = source.split("\n")
+    if lines[0].rstrip() != "---":
+        return False
+    for i in range(1, len(lines)):
+        if lines[i].rstrip() == "---":
+            return any(_TASKS_FLAG.match(line.strip()) for line in lines[1:i])
+    return False
+
+
+def _read_tasks(source: str) -> list[_Task]:
+    """The top-level checkbox items of a tasks.md, each with its own text: the item line plus the
+    indented lines beneath it, up to the next item or any other unindented line. A nested checkbox
+    is part of its parent's text. Fenced code and HTML comments are not read -- a template's
+    guidance comment is not a task."""
+    heads: list[tuple[int, bool, str]] = []
+    parts: list[list[str]] = []
+    open_ = False
+    for n, line in _visible_lines(source):
+        m = _TASK_START.match(line)
+        if m is not None:
+            text = m.group(2).strip()
+            id_ = _TASK_ID.match(text)
+            heads.append((n, m.group(1) != " ", id_.group(1) if id_ else ""))
+            parts.append([text])
+            open_ = True
+        elif line.strip() == "":
+            continue
+        elif open_ and line[0] in " \t":
+            parts[-1].append(line.strip())
+        else:
+            open_ = False
+    return [_Task(n, ticked, id_, " ".join(p)) for (n, ticked, id_), p in zip(heads, parts)]
+
+
+def _names_a_test(text: str, patterns: Sequence[str]) -> bool:
+    for token in _TASK_TOKEN.findall(text):
+        token = _LINE_SUFFIX.sub("", token.rstrip(".:!?"))
+        if token == "" or "*" in token or "?" in token:
+            continue
+        base = token.rsplit("/", 1)[-1]
+        for pattern in patterns:
+            if fnmatch.fnmatchcase(token if "/" in pattern else base, pattern):
+                return True
+    return False
+
+
+def ticked_tasks_without_test(source: str, cfg: TasksConfig) -> list[str]:
+    """Ticked tasks of a tasks.md that name no test, each as a detail string: `T010 (line 5)`, or
+    `line 5 "Add the route"` for a task with no id -- it is checked all the same and named by its
+    line. A task passes by naming a file one of `cfg.testPaths` matches anywhere in its own text,
+    or by carrying `cfg.noTestMarker` followed by a reason. A task whose id fully matches
+    `cfg.exemptIds` is skipped. `cfg.testRule` gates the whole thing: "off" checks nothing and
+    "opt-in" only a file whose front matter says `tasks-test-rule: on`."""
+    if cfg.testRule == "off" or (cfg.testRule == "opt-in" and not _opts_in_to_tasks_rule(source)):
+        return []
+    exempt = re.compile(cfg.exemptIds) if cfg.exemptIds != "" else None
+    opt_out = re.compile(re.escape(cfg.noTestMarker) + r"\s*\S")
+    out: list[str] = []
+    for task in _read_tasks(source):
+        if not task.ticked:
+            continue
+        if task.id != "" and exempt is not None and exempt.fullmatch(task.id) is not None:
+            continue
+        if _names_a_test(task.text, cfg.testPaths) or opt_out.search(task.text) is not None:
+            continue
+        if task.id != "":
+            out.append(f"{task.id} (line {task.line})")
+        else:
+            label = task.text if len(task.text) <= _TASK_LABEL_MAX else task.text[: _TASK_LABEL_MAX - 1] + "…"
+            out.append(f'line {task.line} "{label}"')
+    return out
+
+
 def delta_added(source: str, grammar: IdGrammar) -> list[str]:
     """The identifiers a delta spec declares as NEW: requirement and user-story headings under an
     `## ADDED …` section. MODIFIED and REMOVED entries legitimately name ids that already exist, so
@@ -1305,6 +1460,22 @@ def check(config: SddConfig, deps: CheckDeps) -> CheckReport:
             "two open changes each plan the same new identifier — whichever lands second must renumber its tests, tasks and plan",
             sorted(twice),
         )
+
+    if config.tasks.testRule != "off":
+        marker = config.tasks.noTestMarker
+        for f in deps.list_change_files():
+            change = change_of(f, config.changesRoot)
+            if change is None or f != change + "/tasks.md":
+                continue
+            task_source = deps.read_file(f)
+            if task_source is None:
+                continue
+            for entry in ticked_tasks_without_test(task_source, config.tasks):
+                add(
+                    "task-no-test",
+                    f"a ticked task names no test file and carries no `{marker} <reason>` marker",
+                    [f"{f}: {entry}"],
+                )
 
     if pattern is None and len(config.registers) > 0:
         add("no-scopes", "registers are declared but no scope could be read from them", [])

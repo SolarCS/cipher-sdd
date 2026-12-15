@@ -145,6 +145,37 @@ config cannot express it, that is a gap in the kit worth filing rather than a pa
 install` — each open with a Python-interpreter prerequisite step before anything else, per
 [Python version](#python-version) above.
 
+## Ticked tasks need a test
+
+`sdd check` can fail a ticked `- [x]` task in `changes/<name>/tasks.md` that names no test and has not
+opted out, with a `task-no-test` finding naming the file and the task. The rule is **off** until a
+consumer turns it on in `sdd.config.toml`:
+
+```toml
+[tasks]
+testRule     = "opt-in"                             # "off" (default) | "opt-in" | "on"
+testPaths    = ["*.test.*", "*.spec.*", "*_test.*"] # globs; any one makes a token a test file
+noTestMarker = "no-test:"                           # the explicit opt-out, followed by a reason
+exemptIds    = 'T9\d\d'                             # a regex a task id must fully match; "" exempts nothing
+```
+
+All four keys are optional; the values above are the defaults except `testRule`.
+
+- **`testRule`.** `"off"` checks nothing, so a kit upgrade never fails a repo that did not ask.
+  `"opt-in"` checks only a `tasks.md` whose front matter says `tasks-test-rule: on` — the shipped
+  template carries it — so changes planned before the rule are not retro-failed. `"on"` checks every
+  `tasks.md` directly under a change directory.
+- **What passes.** A task's own text — its line plus the indented lines wrapped beneath it, never the
+  next task's — names a file a `testPaths` glob matches, or contains `noTestMarker` followed by a
+  non-empty reason (`- [x] T012 Reword the help text — no-test: prose only`). A glob with no `/`
+  matches the file's name wherever it sits; one with a `/` matches the whole path, and `*` crosses
+  `/`. Fenced code and HTML comments are not read.
+- **Close-out tasks.** The template's close-out tasks (promote, docs, `sdd check`, the gate) prove the
+  change instead of building it, so a task id fully matching `exemptIds` is skipped. The default
+  `T9\d\d` is the template's own close-out range; set `""` if your tasks do not use it.
+- **A ticked task with no id** (`- [x] Add the route`) is checked like any other and reported by its
+  line and opening words. It can never be exempt.
+
 ## Configuration
 
 `sdd.config.toml` is the only file a consumer edits. The keys that most often need setting:
@@ -159,6 +190,7 @@ install` — each open with a Python-interpreter prerequisite step before anythi
 | `excludeFromScan` | `[]` | whole files whose example identifiers are documentation |
 | `registers` | `[]` | scope → document, its format, and whether it is gated (`[[registers]]` array-of-tables) |
 | `registerFormat` | `"sdd"` | the format a register takes when its own `[[registers]]` entry omits `format` — repo-wide default; an entry that declares `format` itself always wins |
+| `tasks` | rule off | the `[tasks]` table — a ticked task in `changes/<name>/tasks.md` must name a test; see [Ticked tasks need a test](#ticked-tasks-need-a-test) |
 | `knownDebt` | `{}` | identifier → written reason; itself ratcheted, so a key suppressing nothing fails |
 | `patchMaxRequirements` | `3` | above this, a Tier 1 patch is not a patch |
 | `trunk` | `"origin/main"` | what permanence compares against, via a merge base |

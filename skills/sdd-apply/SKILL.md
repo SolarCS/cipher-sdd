@@ -21,7 +21,10 @@ how it was decided to build it. If a task is ambiguous, read the artifact it cit
 guessing.
 
 **2. Work in dependency order.** Mark each task done as it completes, not in a batch at the end — a
-task list that is accurate only at the end is a task list nobody can resume from.
+task list that is accurate only at the end is a task list nobody can resume from. If
+`sdd.config.toml` has a `[tasks]` table with `testRule` set to `"opt-in"` or `"on"`, a task you tick
+must name its test file (as `tasks.md` already does) or carry `no-test: <reason>` — `sdd check`
+fails a ticked task that does neither.
 
 **3. Name the id in the test that proves it.** Put it in the test's title:
 

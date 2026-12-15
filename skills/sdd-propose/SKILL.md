@@ -104,7 +104,9 @@ a record of this change.
 
 Grouped by user story in priority order, each task naming the requirement id it satisfies **and** a
 file path. Include the task that promotes the proposed requirements once the tests exist, and the
-task that runs the repo's own gate.
+task that runs the repo's own gate. Keep the template's `tasks-test-rule: on` front matter: where
+the repo's `[tasks] testRule` is `"opt-in"` or `"on"`, a ticked task then has to name a test file or
+carry `no-test: <reason>`, so give each build task the test that proves it.
 
 ### 7. Analyse, read-only
 
